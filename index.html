@@ -512,7 +512,7 @@ function initAudio() {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return;
     audioCtx = new AudioContext({ sampleRate: 44100 });
-    scriptNode = audioCtx.createScriptProcessor(2048, 0, 2);
+    scriptNode = audioCtx.createScriptProcessor(4096, 0, 2);
     scriptNode.onaudioprocess = (e) => {
       const outL = e.outputBuffer.getChannelData(0);
       const outR = e.outputBuffer.getChannelData(1);
@@ -521,14 +521,20 @@ function initAudio() {
         outR.fill(0);
         return;
       }
-      for (let i = 0; i < outL.length; i++) {
+      const len = outL.length;
+      const avail = (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+      // Se il buffer si accumula troppo (lag/drift), allinea il puntatore di lettura
+      if (avail > AUDIO_BUFFER_SIZE * 0.75) {
+        audioRead = (audioWrite - len * 2 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+      }
+      for (let i = 0; i < len; i++) {
         if (audioRead !== audioWrite) {
           outL[i] = audioL[audioRead];
           outR[i] = audioR[audioRead];
           audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
         } else {
-          outL[i] = 0;
-          outR[i] = 0;
+          outL[i] = audioL[(audioRead - 1 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE] * 0.25;
+          outR[i] = audioR[(audioRead - 1 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE] * 0.25;
         }
       }
     };
@@ -539,14 +545,12 @@ function initAudio() {
   }
 }
 
-let pendingFrame = false;
-let lastFrameBuffer = null;
-
 function initNES() {
   nes = new jsnes.NES({
     onFrame: (frameBuffer) => {
-      lastFrameBuffer = frameBuffer;
-      pendingFrame = true;
+      for (let i = 0; i < 61440; i++) {
+        buf32[i] = 0xff000000 | frameBuffer[i];
+      }
     },
     onAudioSample: (left, right) => {
       const next = (audioWrite + 1) % AUDIO_BUFFER_SIZE;
@@ -559,33 +563,22 @@ function initNES() {
   });
 }
 
-let lastTime = 0;
-const FRAME_TIME = 1000 / 60.0988;
-let accumulator = 0;
+// Pattern standard jsnes web: 1 frame per rAF sincronizzato al vsync, con anti-backpressure audio
+let lastFrameTs = 0;
+const TARGET_INTERVAL = 1000 / 62; // evita micro-rallentamenti se il vsync scivola leggermente
 
 function loop(now) {
   if (!isOn) return;
-  if (!lastTime) lastTime = now;
-  const delta = Math.min(now - lastTime, 66);
-  lastTime = now;
-  accumulator += delta;
-
-  let steps = 0;
-  while (accumulator >= FRAME_TIME && steps < 3) {
-    nes.frame();
-    accumulator -= FRAME_TIME;
-    steps++;
-  }
-  if (accumulator > FRAME_TIME * 3) accumulator = 0;
-
-  if (pendingFrame && lastFrameBuffer) {
-    for (let i = 0; i < 61440; i++) {
-      buf32[i] = 0xff000000 | lastFrameBuffer[i];
-    }
-    ctx.putImageData(imgData, 0, 0);
-    pendingFrame = false;
-  }
   rafId = requestAnimationFrame(loop);
+
+  if (now - lastFrameTs < TARGET_INTERVAL * 0.8) return;
+  lastFrameTs = now;
+
+  const avail = (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+  if (avail < AUDIO_BUFFER_SIZE - 1200) {
+    nes.frame();
+    ctx.putImageData(imgData, 0, 0);
+  }
 }
 
 function setPower(on) {
@@ -600,8 +593,7 @@ function setPower(on) {
     if (currentRomData) {
       nes.loadROM(currentRomData);
     }
-    lastTime = 0;
-    accumulator = 0;
+    lastFrameTs = 0;
     rafId = requestAnimationFrame(loop);
   } else {
     if (rafId) cancelAnimationFrame(rafId);
@@ -677,7 +669,7 @@ function loadRomString(binaryStr, name) {
   if (!isOn) setPower(true);
   else {
     nes.loadROM(binaryStr);
-    lastTime = 0;
+    lastFrameTs = 0;
   }
 }
 
