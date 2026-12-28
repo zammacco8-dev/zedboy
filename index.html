@@ -253,22 +253,25 @@ body{
 }
 canvas{
   display:block;width:100%;height:100%;
-  object-fit:contain;
+  object-fit:fill;
   image-rendering:pixelated;
   image-rendering:crisp-edges;
   background:#000;
-  filter:contrast(1.06) saturate(1.08);
+  filter:contrast(1.08) saturate(1.12) brightness(1.03);
   transition:opacity .3s ease,filter .3s ease;
 }
 .screen-wrap:after{
-  content:"";position:absolute;inset:0;pointer-events:none;
-  background:repeating-linear-gradient(to bottom,transparent 0px,rgba(0,0,0,.14) 1px,transparent 2px),
-             linear-gradient(115deg,rgba(255,255,255,.08),transparent 28%,transparent 72%,rgba(255,255,255,.05));
-  opacity:.55;
+  content:"";position:absolute;inset:0;pointer-events:none;z-index:3;
+  background:
+    repeating-linear-gradient(to bottom,rgba(0,0,0,0) 0px,rgba(0,0,0,.18) 1px,rgba(0,0,0,0) 2.5px),
+    repeating-linear-gradient(to right,rgba(255,0,0,.025) 0px,rgba(0,255,0,.02) 1px,rgba(0,120,255,.025) 2px,rgba(0,0,0,0) 3px),
+    linear-gradient(115deg,rgba(255,255,255,.07),transparent 28%,transparent 74%,rgba(255,255,255,.04));
+  opacity:.65;
 }
 .screen-wrap:before{
-  content:"";position:absolute;z-index:2;inset:0;pointer-events:none;
-  background:radial-gradient(ellipse at center,transparent 66%,rgba(0,0,0,.45) 100%);
+  content:"";position:absolute;z-index:4;inset:0;pointer-events:none;
+  box-shadow:inset 0 0 22px rgba(0,0,0,.55);
+  background:radial-gradient(ellipse at center,transparent 62%,rgba(0,0,0,.38) 100%);
 }
 .console.off canvas{opacity:0;filter:brightness(0)}
 .off-message{
@@ -536,13 +539,14 @@ function initAudio() {
   }
 }
 
+let pendingFrame = false;
+let lastFrameBuffer = null;
+
 function initNES() {
   nes = new jsnes.NES({
     onFrame: (frameBuffer) => {
-      for (let i = 0; i < 61440; i++) {
-        buf32[i] = 0xff000000 | frameBuffer[i];
-      }
-      ctx.putImageData(imgData, 0, 0);
+      lastFrameBuffer = frameBuffer;
+      pendingFrame = true;
     },
     onAudioSample: (left, right) => {
       const next = (audioWrite + 1) % AUDIO_BUFFER_SIZE;
@@ -559,29 +563,28 @@ let lastTime = 0;
 const FRAME_TIME = 1000 / 60.0988;
 let accumulator = 0;
 
-function bufferedSamples() {
-  return (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
-}
-
 function loop(now) {
   if (!isOn) return;
   if (!lastTime) lastTime = now;
-  const delta = Math.min(now - lastTime, 50);
+  const delta = Math.min(now - lastTime, 66);
   lastTime = now;
   accumulator += delta;
 
-  const pendingAudio = audioCtx ? bufferedSamples() : 0;
   let steps = 0;
-  while (accumulator >= FRAME_TIME && steps < 2) {
-    if (pendingAudio > 5200 && steps > 0) {
-      accumulator = 0;
-      break;
-    }
+  while (accumulator >= FRAME_TIME && steps < 3) {
     nes.frame();
     accumulator -= FRAME_TIME;
     steps++;
   }
-  if (accumulator > FRAME_TIME * 2) accumulator = 0;
+  if (accumulator > FRAME_TIME * 3) accumulator = 0;
+
+  if (pendingFrame && lastFrameBuffer) {
+    for (let i = 0; i < 61440; i++) {
+      buf32[i] = 0xff000000 | lastFrameBuffer[i];
+    }
+    ctx.putImageData(imgData, 0, 0);
+    pendingFrame = false;
+  }
   rafId = requestAnimationFrame(loop);
 }
 
