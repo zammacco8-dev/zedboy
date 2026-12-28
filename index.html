@@ -483,33 +483,42 @@ let loadedRomData = null;
 let nes = null;
 let rafId = null;
 
-/* Audio Web Audio API con ring buffer per velocità NTSC standard */
+/* Audio Web Audio API con target buffer fisso (zero reset bruschi) */
 let audioCtx = null;
 let scriptNode = null;
-const AUDIO_BUFFER_SIZE = 8192;
+const AUDIO_BUFFER_SIZE = 16384;
+const AUDIO_TARGET_SAMPLES = 2048;
 const audioL = new Float32Array(AUDIO_BUFFER_SIZE);
 const audioR = new Float32Array(AUDIO_BUFFER_SIZE);
 let audioWrite = 0;
 let audioRead = 0;
+let audioUnderruns = 0;
+
+function audioAvailable() {
+  return (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+}
 
 function initAudio() {
   if (!audioCtx) {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return;
-    audioCtx = new AudioContext();
-    scriptNode = audioCtx.createScriptProcessor(1024, 0, 2);
+    audioCtx = new AudioContext({ latencyHint: "interactive" });
+    scriptNode = audioCtx.createScriptProcessor(512, 0, 2);
     scriptNode.onaudioprocess = (e) => {
       const outL = e.outputBuffer.getChannelData(0);
       const outR = e.outputBuffer.getChannelData(1);
-      if (!isOn || isMuted) {
+      if (!isOn || isMuted || !currentRomData) {
         outL.fill(0);
         outR.fill(0);
         return;
       }
       const len = outL.length;
-      const avail = (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
-      if (avail > 4096) {
-        audioRead = (audioWrite - 2048 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+      let avail = audioAvailable();
+      // Drop graduale solo se la coda supera 3x il target (evita salti netti)
+      if (avail > AUDIO_TARGET_SAMPLES * 3) {
+        const drop = avail - AUDIO_TARGET_SAMPLES;
+        audioRead = (audioRead + drop) % AUDIO_BUFFER_SIZE;
+        avail = AUDIO_TARGET_SAMPLES;
       }
       for (let i = 0; i < len; i++) {
         if (audioRead !== audioWrite) {
@@ -519,6 +528,7 @@ function initAudio() {
         } else {
           outL[i] = 0;
           outR[i] = 0;
+          audioUnderruns++;
         }
       }
     };
@@ -529,18 +539,14 @@ function initAudio() {
   }
 }
 
+const mainImg = ctx.createImageData(256, 240);
+const mainBuf32 = new Uint32Array(mainImg.data.buffer);
 let lastFrameBuffer = null;
 let frameReady = false;
-const offCanvas = document.createElement("canvas");
-offCanvas.width = 256;
-offCanvas.height = 240;
-const offCtx = offCanvas.getContext("2d", { alpha: false });
-const offImg = offCtx.createImageData(256, 240);
-const offBuf32 = new Uint32Array(offImg.data.buffer);
-ctx.imageSmoothingEnabled = false;
 
 function initNES() {
   nes = new jsnes.NES({
+    preferredFPS: 60.0988,
     onFrame: (frameBuffer) => {
       lastFrameBuffer = frameBuffer;
       frameReady = true;
@@ -560,35 +566,46 @@ function initNES() {
 let lastFrameTs = 0;
 let frameAccumulator = 0;
 const FRAME_INTERVAL = 1000 / 60.0988;
-const MAX_FRAME_CATCHUP = 2;
 
 function loop(now) {
   if (!isOn) return;
   rafId = requestAnimationFrame(loop);
+  if (!nes || !currentRomData) return;
+
   if (!lastFrameTs) {
     lastFrameTs = now;
     return;
   }
-  const delta = Math.min(now - lastFrameTs, 100);
+  const delta = Math.min(now - lastFrameTs, 50);
   lastFrameTs = now;
-  frameAccumulator += delta;
 
-  let framesRun = 0;
-  while (frameAccumulator >= FRAME_INTERVAL && framesRun < MAX_FRAME_CATCHUP) {
-    if (nes && currentRomData) nes.frame();
+  const audioActive = audioCtx && audioCtx.state === "running" && !isMuted;
+  const avail = audioAvailable();
+
+  // Pacing ibrido: se l'audio è attivo, evita di correre troppo avanti rispetto al DAC
+  if (audioActive && avail > AUDIO_TARGET_SAMPLES * 2) {
+    return;
+  }
+
+  frameAccumulator += delta;
+  let ran = false;
+  if (frameAccumulator >= FRAME_INTERVAL) {
+    nes.frame();
     frameAccumulator -= FRAME_INTERVAL;
-    framesRun++;
+    if (frameAccumulator > FRAME_INTERVAL) frameAccumulator = FRAME_INTERVAL;
+    ran = true;
+  } else if (audioActive && avail < 512) {
+    // Recupero morbido solo se l'audio sta per andare in underrun
+    nes.frame();
+    ran = true;
   }
-  if (framesRun === MAX_FRAME_CATCHUP && frameAccumulator >= FRAME_INTERVAL) {
-    frameAccumulator = 0;
-  }
-  if (frameReady && lastFrameBuffer) {
+
+  if (ran && frameReady && lastFrameBuffer) {
     frameReady = false;
     for (let i = 0; i < 61440; i++) {
-      offBuf32[i] = 0xff000000 | lastFrameBuffer[i];
+      mainBuf32[i] = 0xff000000 | lastFrameBuffer[i];
     }
-    offCtx.putImageData(offImg, 0, 0);
-    ctx.drawImage(offCanvas, 0, 0);
+    ctx.putImageData(mainImg, 0, 0);
   }
 }
 
