@@ -369,6 +369,26 @@ canvas{
 @media(orientation:landscape) and (max-height:520px){
   .stage{width:min(52vw,58svh,340px);height:96svh}
 }
+
+/* Pulsante e pannello regolazioni provvisorie */
+.debug-popover{
+  position:fixed;top:14px;right:14px;z-index:9999;
+  width:310px;max-width:calc(100vw - 28px);
+  background:rgba(14,17,22,.96);border:1px solid rgba(255,255,255,.2);
+  border-radius:12px;padding:12px;color:#e8eaed;
+  font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+  box-shadow:0 14px 36px rgba(0,0,0,.65);backdrop-filter:blur(8px);
+  display:none;
+}
+.debug-popover.open{display:block}
+.debug-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-weight:700}
+.debug-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px;margin:7px 0}
+.debug-row select,.debug-row input[type=range]{width:150px}
+.debug-row select{background:#1d222b;color:#fff;border:1px solid #454c59;border-radius:6px;padding:3px 6px}
+.debug-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.debug-actions button{background:#252b36;color:#fff;border:1px solid #485163;border-radius:6px;padding:4px 8px;cursor:pointer;font-size:11px}
+.debug-actions button.active{background:#ed2939;border-color:#ff5b69}
+.debug-stats{margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.12);color:#9fb0c7;font-size:11px;white-space:pre-line}
 </style>
 </head>
 <body>
@@ -403,6 +423,11 @@ canvas{
     <button class="icon-btn" id="themeBtn" type="button" aria-label="Cambia colore scocca" title="Cambia colore scocca">
      <svg viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
     </button>
+    <!-- Regolazioni provvisorie -->
+    <button class="icon-btn" id="debugBtn" type="button" aria-label="Regolazioni audio e sync" title="Regolazioni provvisorie">
+     <svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+    </button>
+   </div>
     <!-- Fullscreen intera console -->
     <button class="icon-btn" id="fsBtn" type="button" aria-label="Schermo intero" title="Schermo intero">
      <svg id="fsIcon" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
@@ -458,6 +483,68 @@ canvas{
 <script>
 "use strict";
 
+
+/* Pannello regolazioni provvisorie */
+const debugBtn = document.getElementById("debugBtn");
+const debugPopover = document.getElementById("debugPopover");
+const debugClose = document.getElementById("debugClose");
+const dbgSampleRate = document.getElementById("dbgSampleRate");
+const dbgTarget = document.getElementById("dbgTarget");
+const dbgBatch = document.getElementById("dbgBatch");
+const dbgCap = document.getElementById("dbgCap");
+const dbgPace = document.getElementById("dbgPace");
+const dbgEngine = document.getElementById("dbgEngine");
+const dbgResetAudio = document.getElementById("dbgResetAudio");
+const dbgFlush = document.getElementById("dbgFlush");
+const dbgStats = document.getElementById("dbgStats");
+
+let cfgSampleRate = "auto";
+let cfgTarget = 2048;
+let cfgBatch = 256;
+let cfgDeltaCap = 50;
+let cfgPace = "hybrid";
+let forceScriptProcessor = false;
+
+debugBtn.addEventListener("click", () => debugPopover.classList.toggle("open"));
+debugClose.addEventListener("click", () => debugPopover.classList.remove("open"));
+
+async function rebuildAudioContext() {
+  if (audioBatchTimer) { clearTimeout(audioBatchTimer); audioBatchTimer = 0; }
+  audioBatchL = []; audioBatchR = [];
+  audioRead = audioWrite = workletAvail = 0;
+  if (audioNode && audioNode.disconnect) { try { audioNode.disconnect(); } catch (_) {} }
+  if (audioCtx && audioCtx.close) { try { await audioCtx.close(); } catch (_) {} }
+  audioCtx = null; audioNode = null; audioPort = null;
+  if (isOn) await initAudio();
+}
+
+dbgSampleRate.addEventListener("change", () => { cfgSampleRate = dbgSampleRate.value; rebuildAudioContext(); });
+dbgTarget.addEventListener("change", () => { cfgTarget = Number(dbgTarget.value); });
+dbgBatch.addEventListener("change", () => { cfgBatch = Number(dbgBatch.value); });
+dbgCap.addEventListener("input", () => { cfgDeltaCap = Number(dbgCap.value); });
+dbgPace.addEventListener("change", () => { cfgPace = dbgPace.value; });
+dbgEngine.addEventListener("click", () => {
+  forceScriptProcessor = !forceScriptProcessor;
+  dbgEngine.textContent = forceScriptProcessor ? "Engine: ScriptProc" : "Engine: Worklet";
+  dbgEngine.classList.toggle("active", forceScriptProcessor);
+  rebuildAudioContext();
+});
+dbgResetAudio.addEventListener("click", () => rebuildAudioContext());
+dbgFlush.addEventListener("click", () => {
+  audioRead = audioWrite = workletAvail = 0;
+  audioBatchL = []; audioBatchR = [];
+  if (audioPort) audioPort.postMessage({ type: "state", active: isOn && !isMuted && !!currentRomData, clear: true });
+});
+
+setInterval(() => {
+  if (!debugPopover.classList.contains("open")) return;
+  const sr = audioCtx ? audioCtx.sampleRate : 0;
+  const mode = audioPort ? "worklet" : (audioNode ? "script" : "none");
+  dbgStats.textContent =
+    `engine: ${mode} | sr: ${sr} Hz | cap: ${cfgDeltaCap}ms\n` +
+    `avail: ${audioAvailable()} | target: ${cfgTarget} | underruns: ${audioUnderruns}`;
+}, 250);
+
 /* Temi scocca in ordine richiesto */
 const THEMES = ["nintendo", "rosso", "giallo", "viola", "verde", "grigio", "nero", "rosa"];
 let themeIndex = 6; // partenza: nero
@@ -483,56 +570,187 @@ let loadedRomData = null;
 let nes = null;
 let rafId = null;
 
-/* Audio Web Audio API con target buffer fisso (zero reset bruschi) */
+/* Audio Web Audio API: AudioWorklet se disponibile, fallback ScriptProcessor */
 let audioCtx = null;
-let scriptNode = null;
+let audioNode = null;
+let audioPort = null;
 const AUDIO_BUFFER_SIZE = 16384;
-const AUDIO_TARGET_SAMPLES = 2048;
+let AUDIO_TARGET_SAMPLES = 2048;
 const audioL = new Float32Array(AUDIO_BUFFER_SIZE);
 const audioR = new Float32Array(AUDIO_BUFFER_SIZE);
 let audioWrite = 0;
 let audioRead = 0;
 let audioUnderruns = 0;
+let workletAvail = 0;
+let audioBatchL = [];
+let audioBatchR = [];
+let audioBatchTimer = 0;
 
 function audioAvailable() {
+  if (audioPort) return workletAvail;
   return (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
 }
 
-function initAudio() {
+function flushAudioBatch() {
+  if (!audioPort || audioBatchL.length === 0) return;
+  audioPort.postMessage({
+    type: "samples",
+    l: audioBatchL,
+    r: audioBatchR,
+    target: cfgTarget
+  });
+  audioBatchL = [];
+  audioBatchR = [];
+  audioBatchTimer = 0;
+}
+
+function queueAudioSample(left, right) {
+  if (audioPort) {
+    audioBatchL.push(left);
+    audioBatchR.push(right);
+    if (audioBatchL.length >= cfgBatch) {
+      flushAudioBatch();
+    } else if (!audioBatchTimer) {
+      audioBatchTimer = setTimeout(flushAudioBatch, 4);
+    }
+    return;
+  }
+  const next = (audioWrite + 1) % AUDIO_BUFFER_SIZE;
+  if (next === audioRead) {
+    audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
+  }
+  audioL[audioWrite] = left;
+  audioR[audioWrite] = right;
+  audioWrite = next;
+}
+
+function setupScriptProcessorFallback() {
+  const scriptNode = audioCtx.createScriptProcessor(512, 0, 2);
+  scriptNode.onaudioprocess = (e) => {
+    const outL = e.outputBuffer.getChannelData(0);
+    const outR = e.outputBuffer.getChannelData(1);
+    if (!isOn || isMuted || !currentRomData) {
+      outL.fill(0);
+      outR.fill(0);
+      return;
+    }
+    const len = outL.length;
+    let avail = audioAvailable();
+    if (avail > AUDIO_TARGET_SAMPLES * 3) {
+      const drop = avail - AUDIO_TARGET_SAMPLES;
+      audioRead = (audioRead + drop) % AUDIO_BUFFER_SIZE;
+      avail = AUDIO_TARGET_SAMPLES;
+    }
+    for (let i = 0; i < len; i++) {
+      if (audioRead !== audioWrite) {
+        outL[i] = audioL[audioRead];
+        outR[i] = audioR[audioRead];
+        audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
+      } else {
+        outL[i] = 0;
+        outR[i] = 0;
+        audioUnderruns++;
+      }
+    }
+  };
+  scriptNode.connect(audioCtx.destination);
+  audioNode = scriptNode;
+}
+
+async function initAudio() {
   if (!audioCtx) {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return;
-    audioCtx = new AudioContext({ latencyHint: "interactive" });
-    scriptNode = audioCtx.createScriptProcessor(512, 0, 2);
-    scriptNode.onaudioprocess = (e) => {
-      const outL = e.outputBuffer.getChannelData(0);
-      const outR = e.outputBuffer.getChannelData(1);
-      if (!isOn || isMuted || !currentRomData) {
-        outL.fill(0);
-        outR.fill(0);
-        return;
+    const ctxOpts = { latencyHint: "interactive" };
+    if (cfgSampleRate !== "auto") ctxOpts.sampleRate = Number(cfgSampleRate);
+    audioCtx = new AudioContext(ctxOpts);
+    if (!forceScriptProcessor && audioCtx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      try {
+        const workletCode = `
+          class NesAudioProcessor extends AudioWorkletProcessor {
+            constructor() {
+              super();
+              this.size = 16384;
+              this.bufL = new Float32Array(this.size);
+              this.bufR = new Float32Array(this.size);
+              this.write = 0;
+              this.read = 0;
+              this.active = false;
+              this.port.onmessage = (e) => {
+                const msg = e.data;
+                if (!msg) return;
+                if (msg.type === "state") {
+                  this.active = !!msg.active;
+                  if (msg.clear) { this.write = 0; this.read = 0; }
+                } else if (msg.type === "samples") {
+                  const l = msg.l, r = msg.r;
+                  const target = msg.target || 2048;
+                  const avail = (this.write - this.read + this.size) % this.size;
+                  if (avail > target * 3) {
+                    this.read = (this.write - target + this.size) % this.size;
+                  }
+                  for (let i = 0; i < l.length; i++) {
+                    const next = (this.write + 1) % this.size;
+                    if (next === this.read) this.read = (this.read + 1) % this.size;
+                    this.bufL[this.write] = l[i];
+                    this.bufR[this.write] = r[i];
+                    this.write = next;
+                  }
+                }
+              };
+            }
+            process(inputs, outputs) {
+              const out = outputs[0];
+              if (!out || out.length < 2) return true;
+              const outL = out[0], outR = out[1];
+              if (!this.active) {
+                outL.fill(0); outR.fill(0);
+                return true;
+              }
+              let underruns = 0;
+              for (let i = 0; i < outL.length; i++) {
+                if (this.read !== this.write) {
+                  outL[i] = this.bufL[this.read];
+                  outR[i] = this.bufR[this.read];
+                  this.read = (this.read + 1) % this.size;
+                } else {
+                  outL[i] = 0; outR[i] = 0;
+                  underruns++;
+                }
+              }
+              const avail = (this.write - this.read + this.size) % this.size;
+              this.port.postMessage({ type: "status", avail, underruns });
+              return true;
+            }
+          }
+          registerProcessor("nes-audio-processor", NesAudioProcessor);
+        `;
+        const blob = new Blob([workletCode], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        await audioCtx.audioWorklet.addModule(url);
+        URL.revokeObjectURL(url);
+        const node = new AudioWorkletNode(audioCtx, "nes-audio-processor", {
+          outputChannelCount: [2]
+        });
+        node.connect(audioCtx.destination);
+        audioNode = node;
+        audioPort = node.port;
+        audioPort.onmessage = (e) => {
+          if (e.data && e.data.type === "status") {
+            workletAvail = e.data.avail;
+            audioUnderruns += e.data.underruns || 0;
+          }
+        };
+        audioPort.postMessage({ type: "state", active: isOn && !isMuted && !!currentRomData, clear: true });
+      } catch (_) {
+        setupScriptProcessorFallback();
       }
-      const len = outL.length;
-      let avail = audioAvailable();
-      // Drop graduale solo se la coda supera 3x il target (evita salti netti)
-      if (avail > AUDIO_TARGET_SAMPLES * 3) {
-        const drop = avail - AUDIO_TARGET_SAMPLES;
-        audioRead = (audioRead + drop) % AUDIO_BUFFER_SIZE;
-        avail = AUDIO_TARGET_SAMPLES;
-      }
-      for (let i = 0; i < len; i++) {
-        if (audioRead !== audioWrite) {
-          outL[i] = audioL[audioRead];
-          outR[i] = audioR[audioRead];
-          audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
-        } else {
-          outL[i] = 0;
-          outR[i] = 0;
-          audioUnderruns++;
-        }
-      }
-    };
-    scriptNode.connect(audioCtx.destination);
+    } else {
+      setupScriptProcessorFallback();
+    }
+  }
+  if (audioPort) {
+    audioPort.postMessage({ type: "state", active: isOn && !isMuted && !!currentRomData, clear: false });
   }
   if (audioCtx.state === "suspended") {
     audioCtx.resume().catch(() => {});
@@ -552,13 +770,7 @@ function initNES() {
       frameReady = true;
     },
     onAudioSample: (left, right) => {
-      const next = (audioWrite + 1) % AUDIO_BUFFER_SIZE;
-      if (next === audioRead) {
-        audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
-      }
-      audioL[audioWrite] = left;
-      audioR[audioWrite] = right;
-      audioWrite = next;
+      queueAudioSample(left, right);
     }
   });
 }
@@ -576,14 +788,13 @@ function loop(now) {
     lastFrameTs = now;
     return;
   }
-  const delta = Math.min(now - lastFrameTs, 50);
+  const delta = Math.min(now - lastFrameTs, cfgDeltaCap);
   lastFrameTs = now;
 
   const audioActive = audioCtx && audioCtx.state === "running" && !isMuted;
   const avail = audioAvailable();
 
-  // Pacing ibrido: se l'audio è attivo, evita di correre troppo avanti rispetto al DAC
-  if (audioActive && avail > AUDIO_TARGET_SAMPLES * 2) {
+  if (cfgPace !== "raf" && audioActive && avail > cfgTarget * 2) {
     return;
   }
 
@@ -594,8 +805,7 @@ function loop(now) {
     frameAccumulator -= FRAME_INTERVAL;
     if (frameAccumulator > FRAME_INTERVAL) frameAccumulator = FRAME_INTERVAL;
     ran = true;
-  } else if (audioActive && avail < 512) {
-    // Recupero morbido solo se l'audio sta per andare in underrun
+  } else if (cfgPace === "audio" && audioActive && avail < Math.min(512, cfgTarget >> 1)) {
     nes.frame();
     ran = true;
   }
@@ -625,6 +835,10 @@ function setPower(on) {
     lastFrameTs = 0;
     frameAccumulator = 0;
     audioRead = audioWrite = 0;
+    workletAvail = 0;
+    audioBatchL = [];
+    audioBatchR = [];
+    if (audioPort) audioPort.postMessage({ type: "state", active: true, clear: true });
     lastFrameBuffer = null;
     frameReady = false;
     rafId = requestAnimationFrame(loop);
@@ -634,6 +848,10 @@ function setPower(on) {
     lastFrameTs = 0;
     frameAccumulator = 0;
     audioRead = audioWrite = 0;
+    workletAvail = 0;
+    audioBatchL = [];
+    audioBatchR = [];
+    if (audioPort) audioPort.postMessage({ type: "state", active: false, clear: true });
     lastFrameBuffer = null;
     frameReady = false;
     ctx.fillStyle = "#000";
@@ -652,6 +870,7 @@ themeBtn.addEventListener("click", () => {
 /* Audio Mute/Unmute */
 muteBtn.addEventListener("click", () => {
   isMuted = !isMuted;
+  if (audioPort) audioPort.postMessage({ type: "state", active: isOn && !isMuted && !!currentRomData, clear: false });
   muteIcon.innerHTML = isMuted
     ? '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>'
     : '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>';
@@ -814,5 +1033,21 @@ document.addEventListener("touchend", (e) => {
   lastTouchEnd = now;
 }, { passive: false });
 </script>
+
+<div class="debug-popover" id="debugPopover" role="dialog" aria-label="Regolazioni provvisorie">
+ <div class="debug-head"><span>REGOLAZIONI PROVVISORIE</span><button type="button" id="debugClose" style="background:none;border:0;color:#fff;cursor:pointer">✕</button></div>
+ <div class="debug-row"><label for="dbgSampleRate">Sample rate</label><select id="dbgSampleRate"><option value="auto">Auto</option><option value="22050">22050 Hz</option><option value="44100">44100 Hz</option><option value="48000">48000 Hz</option></select></div>
+ <div class="debug-row"><label for="dbgTarget">Target buf</label><select id="dbgTarget"><option value="512">512</option><option value="1024">1024</option><option value="2048" selected>2048</option><option value="4096">4096</option></select></div>
+ <div class="debug-row"><label for="dbgBatch">Batch worklet</label><select id="dbgBatch"><option value="64">64</option><option value="128">128</option><option value="256" selected>256</option><option value="512">512</option></select></div>
+ <div class="debug-row"><label for="dbgCap">Delta cap (ms)</label><input id="dbgCap" type="range" min="16" max="120" step="2" value="50"></div>
+ <div class="debug-row"><label for="dbgPace">Pace mode</label><select id="dbgPace"><option value="hybrid" selected>Hybrid</option><option value="raf">rAF only</option><option value="audio">Audio lock</option></select></div>
+ <div class="debug-actions">
+  <button type="button" id="dbgEngine">Engine: Worklet</button>
+  <button type="button" id="dbgResetAudio">Reset Audio</button>
+  <button type="button" id="dbgFlush">Flush Buf</button>
+ </div>
+ <div class="debug-stats" id="dbgStats">stato: in attesa</div>
+</div>
+
 </body>
 </html>
