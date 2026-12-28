@@ -481,14 +481,14 @@ const buf32 = new Uint32Array(imgData.data.buffer);
 let isOn = false;
 let isMuted = false;
 let currentRomData = null;
-let loadedRomName = null;
+let loadedRomData = null;
 let nes = null;
 let rafId = null;
 
-/* Audio Web Audio API con ring buffer corto per latenza ridotta */
+/* Audio Web Audio API con ring buffer per velocità NTSC standard */
 let audioCtx = null;
 let scriptNode = null;
-const AUDIO_BUFFER_SIZE = 4096;
+const AUDIO_BUFFER_SIZE = 8192;
 const audioL = new Float32Array(AUDIO_BUFFER_SIZE);
 const audioR = new Float32Array(AUDIO_BUFFER_SIZE);
 let audioWrite = 0;
@@ -510,8 +510,8 @@ function initAudio() {
       }
       const len = outL.length;
       const avail = (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
-      if (avail > 2048) {
-        audioRead = (audioWrite - 1024 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+      if (avail > 4096) {
+        audioRead = (audioWrite - 2048 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
       }
       for (let i = 0; i < len; i++) {
         if (audioRead !== audioWrite) {
@@ -553,7 +553,7 @@ function initNES() {
 let lastFrameTs = 0;
 let frameAccumulator = 0;
 const FRAME_INTERVAL = 1000 / 60.0988;
-const MAX_FRAME_CATCHUP = 1;
+const MAX_FRAME_CATCHUP = 2;
 
 function loop(now) {
   if (!isOn) return;
@@ -567,10 +567,13 @@ function loop(now) {
   frameAccumulator += delta;
 
   let framesRun = 0;
-  if (frameAccumulator >= FRAME_INTERVAL * 0.85 && nes && currentRomData) {
-    nes.frame();
-    frameAccumulator = Math.max(0, frameAccumulator - FRAME_INTERVAL);
-    framesRun = MAX_FRAME_CATCHUP;
+  while (frameAccumulator >= FRAME_INTERVAL && framesRun < MAX_FRAME_CATCHUP) {
+    if (nes && currentRomData) nes.frame();
+    frameAccumulator -= FRAME_INTERVAL;
+    framesRun++;
+  }
+  if (framesRun === MAX_FRAME_CATCHUP && frameAccumulator >= FRAME_INTERVAL) {
+    frameAccumulator = 0;
   }
   if (framesRun > 0 && lastFrameBuffer) {
     for (let i = 0; i < 61440; i++) {
@@ -589,9 +592,9 @@ function setPower(on) {
   if (on) {
     initAudio();
     if (!nes) initNES();
-    if (currentRomData && loadedRomName !== currentRomData) {
+    if (currentRomData && loadedRomData !== currentRomData) {
       nes.loadROM(currentRomData);
-      loadedRomName = currentRomData;
+      loadedRomData = currentRomData;
     }
     lastFrameTs = 0;
     frameAccumulator = 0;
@@ -665,7 +668,7 @@ document.addEventListener("fullscreenchange", () => {
 const loadedRoms = {};
 function loadRomString(binaryStr, name) {
   currentRomData = binaryStr;
-  loadedRomName = null;
+  loadedRomData = null;
   if (name && !loadedRoms[name]) {
     loadedRoms[name] = binaryStr;
     const opt = document.createElement("option");
@@ -677,8 +680,9 @@ function loadRomString(binaryStr, name) {
   if (!isOn) setPower(true);
   else {
     nes.loadROM(binaryStr);
-    loadedRomName = binaryStr;
+    loadedRomData = binaryStr;
     lastFrameTs = 0;
+    frameAccumulator = 0;
   }
 }
 
