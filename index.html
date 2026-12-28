@@ -257,14 +257,12 @@ canvas{
   image-rendering:pixelated;
   image-rendering:crisp-edges;
   background:#000;
-  filter:contrast(1.08) saturate(1.12) brightness(1.03);
-  transition:opacity .3s ease,filter .3s ease;
+  transition:opacity .2s ease;
 }
 .screen-wrap:after{
   content:"";position:absolute;inset:0;pointer-events:none;z-index:3;
   background:
     repeating-linear-gradient(to bottom,rgba(0,0,0,0) 0px,rgba(0,0,0,.18) 1px,rgba(0,0,0,0) 2.5px),
-    repeating-linear-gradient(to right,rgba(255,0,0,.025) 0px,rgba(0,255,0,.02) 1px,rgba(0,120,255,.025) 2px,rgba(0,0,0,0) 3px),
     linear-gradient(115deg,rgba(255,255,255,.07),transparent 28%,transparent 74%,rgba(255,255,255,.04));
   opacity:.65;
 }
@@ -488,7 +486,7 @@ const uploadGame = document.getElementById("uploadGame");
 const romFile = document.getElementById("romFile");
 const gameSelect = document.getElementById("gameSelect");
 const canvas = document.getElementById("screen");
-const ctx = canvas.getContext("2d", { alpha: false });
+const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
 const imgData = ctx.createImageData(256, 240);
 const buf32 = new Uint32Array(imgData.data.buffer);
 
@@ -501,7 +499,7 @@ let rafId = null;
 /* Audio Web Audio API con ring buffer per fluidità senza crackle */
 let audioCtx = null;
 let scriptNode = null;
-const AUDIO_BUFFER_SIZE = 8192;
+const AUDIO_BUFFER_SIZE = 16384;
 const audioL = new Float32Array(AUDIO_BUFFER_SIZE);
 const audioR = new Float32Array(AUDIO_BUFFER_SIZE);
 let audioWrite = 0;
@@ -512,7 +510,7 @@ function initAudio() {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return;
     audioCtx = new AudioContext({ sampleRate: 44100 });
-    scriptNode = audioCtx.createScriptProcessor(4096, 0, 2);
+    scriptNode = audioCtx.createScriptProcessor(2048, 0, 2);
     scriptNode.onaudioprocess = (e) => {
       const outL = e.outputBuffer.getChannelData(0);
       const outR = e.outputBuffer.getChannelData(1);
@@ -522,19 +520,14 @@ function initAudio() {
         return;
       }
       const len = outL.length;
-      const avail = (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
-      // Se il buffer si accumula troppo (lag/drift), allinea il puntatore di lettura
-      if (avail > AUDIO_BUFFER_SIZE * 0.75) {
-        audioRead = (audioWrite - len * 2 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
-      }
       for (let i = 0; i < len; i++) {
         if (audioRead !== audioWrite) {
           outL[i] = audioL[audioRead];
           outR[i] = audioR[audioRead];
           audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
         } else {
-          outL[i] = audioL[(audioRead - 1 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE] * 0.25;
-          outR[i] = audioR[(audioRead - 1 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE] * 0.25;
+          outL[i] = 0;
+          outR[i] = 0;
         }
       }
     };
@@ -554,31 +547,42 @@ function initNES() {
     },
     onAudioSample: (left, right) => {
       const next = (audioWrite + 1) % AUDIO_BUFFER_SIZE;
-      if (next !== audioRead) {
-        audioL[audioWrite] = left;
-        audioR[audioWrite] = right;
-        audioWrite = next;
-      }
+      if (next === audioRead) audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
+      audioL[audioWrite] = left;
+      audioR[audioWrite] = right;
+      audioWrite = next;
     }
   });
 }
 
-// Pattern standard jsnes web: 1 frame per rAF sincronizzato al vsync, con anti-backpressure audio
+// Loop a passo fisso: l'emulazione gira a ~60.1 FPS, indipendentemente
+// dal buffer audio. Il Canvas viene aggiornato una sola volta per refresh.
 let lastFrameTs = 0;
-const TARGET_INTERVAL = 1000 / 62; // evita micro-rallentamenti se il vsync scivola leggermente
+let frameAccumulator = 0;
+const FRAME_INTERVAL = 1000 / 60.0988;
+const MAX_FRAME_CATCHUP = 3;
 
 function loop(now) {
   if (!isOn) return;
   rafId = requestAnimationFrame(loop);
-
-  if (now - lastFrameTs < TARGET_INTERVAL * 0.8) return;
-  lastFrameTs = now;
-
-  const avail = (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
-  if (avail < AUDIO_BUFFER_SIZE - 1200) {
-    nes.frame();
-    ctx.putImageData(imgData, 0, 0);
+  if (!lastFrameTs) {
+    lastFrameTs = now;
+    return;
   }
+  const delta = Math.min(now - lastFrameTs, 100);
+  lastFrameTs = now;
+  frameAccumulator += delta;
+
+  let framesRun = 0;
+  while (frameAccumulator >= FRAME_INTERVAL && framesRun < MAX_FRAME_CATCHUP) {
+    nes.frame();
+    frameAccumulator -= FRAME_INTERVAL;
+    framesRun++;
+  }
+  if (framesRun === MAX_FRAME_CATCHUP && frameAccumulator >= FRAME_INTERVAL) {
+    frameAccumulator = 0;
+  }
+  if (framesRun > 0) ctx.putImageData(imgData, 0, 0);
 }
 
 function setPower(on) {
@@ -594,10 +598,15 @@ function setPower(on) {
       nes.loadROM(currentRomData);
     }
     lastFrameTs = 0;
+    frameAccumulator = 0;
+    audioRead = audioWrite = 0;
     rafId = requestAnimationFrame(loop);
   } else {
     if (rafId) cancelAnimationFrame(rafId);
     rafId = null;
+    lastFrameTs = 0;
+    frameAccumulator = 0;
+    audioRead = audioWrite = 0;
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, 256, 240);
   }
@@ -749,6 +758,18 @@ window.addEventListener("keyup", (e) => {
   if (KEY_MAP[e.code] !== undefined && isOn && nes) {
     e.preventDefault();
     nes.buttonUp(1, KEY_MAP[e.code]);
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = null;
+    lastFrameTs = 0;
+    frameAccumulator = 0;
+  } else if (isOn && !rafId) {
+    lastFrameTs = 0;
+    rafId = requestAnimationFrame(loop);
   }
 });
 
