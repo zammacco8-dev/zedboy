@@ -475,8 +475,6 @@ const romFile = document.getElementById("romFile");
 const gameSelect = document.getElementById("gameSelect");
 const canvas = document.getElementById("screen");
 const ctx = canvas.getContext("2d", { alpha: false });
-const imgData = ctx.createImageData(256, 240);
-const buf32 = new Uint32Array(imgData.data.buffer);
 
 let isOn = false;
 let isMuted = false;
@@ -532,7 +530,6 @@ function initAudio() {
 }
 
 let lastFrameBuffer = null;
-    frameReady = false;
 let frameReady = false;
 const offCanvas = document.createElement("canvas");
 offCanvas.width = 256;
