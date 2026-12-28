@@ -532,11 +532,21 @@ function initAudio() {
 }
 
 let lastFrameBuffer = null;
+    frameReady = false;
+let frameReady = false;
+const offCanvas = document.createElement("canvas");
+offCanvas.width = 256;
+offCanvas.height = 240;
+const offCtx = offCanvas.getContext("2d", { alpha: false });
+const offImg = offCtx.createImageData(256, 240);
+const offBuf32 = new Uint32Array(offImg.data.buffer);
+ctx.imageSmoothingEnabled = false;
 
 function initNES() {
   nes = new jsnes.NES({
     onFrame: (frameBuffer) => {
       lastFrameBuffer = frameBuffer;
+      frameReady = true;
     },
     onAudioSample: (left, right) => {
       const next = (audioWrite + 1) % AUDIO_BUFFER_SIZE;
@@ -575,11 +585,13 @@ function loop(now) {
   if (framesRun === MAX_FRAME_CATCHUP && frameAccumulator >= FRAME_INTERVAL) {
     frameAccumulator = 0;
   }
-  if (framesRun > 0 && lastFrameBuffer) {
+  if (frameReady && lastFrameBuffer) {
+    frameReady = false;
     for (let i = 0; i < 61440; i++) {
-      buf32[i] = 0xff000000 | lastFrameBuffer[i];
+      offBuf32[i] = 0xff000000 | lastFrameBuffer[i];
     }
-    ctx.putImageData(imgData, 0, 0);
+    offCtx.putImageData(offImg, 0, 0);
+    ctx.drawImage(offCanvas, 0, 0);
   }
 }
 
@@ -600,6 +612,7 @@ function setPower(on) {
     frameAccumulator = 0;
     audioRead = audioWrite = 0;
     lastFrameBuffer = null;
+    frameReady = false;
     rafId = requestAnimationFrame(loop);
   } else {
     if (rafId) cancelAnimationFrame(rafId);
@@ -608,6 +621,7 @@ function setPower(on) {
     frameAccumulator = 0;
     audioRead = audioWrite = 0;
     lastFrameBuffer = null;
+    frameReady = false;
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, 256, 240);
   }
