@@ -257,18 +257,19 @@ canvas{
   image-rendering:pixelated;
   image-rendering:crisp-edges;
   background:#000;
-  transition:opacity .2s ease;
+  filter:contrast(1.08) saturate(1.12) brightness(1.03);
+  transition:opacity .3s ease,filter .3s ease;
 }
 .screen-wrap:after{
   content:"";position:absolute;inset:0;pointer-events:none;z-index:3;
   background:
     repeating-linear-gradient(to bottom,rgba(0,0,0,0) 0px,rgba(0,0,0,.18) 1px,rgba(0,0,0,0) 2.5px),
+    repeating-linear-gradient(to right,rgba(255,0,0,.025) 0px,rgba(0,255,0,.02) 1px,rgba(0,120,255,.025) 2px,rgba(0,0,0,0) 3px),
     linear-gradient(115deg,rgba(255,255,255,.07),transparent 28%,transparent 74%,rgba(255,255,255,.04));
   opacity:.65;
 }
 .screen-wrap:before{
   content:"";position:absolute;z-index:4;inset:0;pointer-events:none;
-  box-shadow:inset 0 0 22px rgba(0,0,0,.55);
   background:radial-gradient(ellipse at center,transparent 62%,rgba(0,0,0,.38) 100%);
 }
 .console.off canvas{opacity:0;filter:brightness(0)}
@@ -486,7 +487,7 @@ const uploadGame = document.getElementById("uploadGame");
 const romFile = document.getElementById("romFile");
 const gameSelect = document.getElementById("gameSelect");
 const canvas = document.getElementById("screen");
-const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+const ctx = canvas.getContext("2d", { alpha: false });
 const imgData = ctx.createImageData(256, 240);
 const buf32 = new Uint32Array(imgData.data.buffer);
 
@@ -499,7 +500,7 @@ let rafId = null;
 /* Audio Web Audio API con ring buffer per fluidità senza crackle */
 let audioCtx = null;
 let scriptNode = null;
-const AUDIO_BUFFER_SIZE = 16384;
+const AUDIO_BUFFER_SIZE = 8192;
 const audioL = new Float32Array(AUDIO_BUFFER_SIZE);
 const audioR = new Float32Array(AUDIO_BUFFER_SIZE);
 let audioWrite = 0;
@@ -509,7 +510,7 @@ function initAudio() {
   if (!audioCtx) {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return;
-    audioCtx = new AudioContext({ sampleRate: 44100 });
+    audioCtx = new AudioContext();
     scriptNode = audioCtx.createScriptProcessor(2048, 0, 2);
     scriptNode.onaudioprocess = (e) => {
       const outL = e.outputBuffer.getChannelData(0);
@@ -520,6 +521,10 @@ function initAudio() {
         return;
       }
       const len = outL.length;
+      const avail = (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+      if (avail > 4096) {
+        audioRead = (audioWrite - 2048 + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+      }
       for (let i = 0; i < len; i++) {
         if (audioRead !== audioWrite) {
           outL[i] = audioL[audioRead];
@@ -538,16 +543,18 @@ function initAudio() {
   }
 }
 
+let lastFrameBuffer = null;
+
 function initNES() {
   nes = new jsnes.NES({
     onFrame: (frameBuffer) => {
-      for (let i = 0; i < 61440; i++) {
-        buf32[i] = 0xff000000 | frameBuffer[i];
-      }
+      lastFrameBuffer = frameBuffer;
     },
     onAudioSample: (left, right) => {
       const next = (audioWrite + 1) % AUDIO_BUFFER_SIZE;
-      if (next === audioRead) audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
+      if (next === audioRead) {
+        audioRead = (audioRead + 1) % AUDIO_BUFFER_SIZE;
+      }
       audioL[audioWrite] = left;
       audioR[audioWrite] = right;
       audioWrite = next;
@@ -555,8 +562,6 @@ function initNES() {
   });
 }
 
-// Loop a passo fisso: l'emulazione gira a ~60.1 FPS, indipendentemente
-// dal buffer audio. Il Canvas viene aggiornato una sola volta per refresh.
 let lastFrameTs = 0;
 let frameAccumulator = 0;
 const FRAME_INTERVAL = 1000 / 60.0988;
@@ -582,7 +587,12 @@ function loop(now) {
   if (framesRun === MAX_FRAME_CATCHUP && frameAccumulator >= FRAME_INTERVAL) {
     frameAccumulator = 0;
   }
-  if (framesRun > 0) ctx.putImageData(imgData, 0, 0);
+  if (framesRun > 0 && lastFrameBuffer) {
+    for (let i = 0; i < 61440; i++) {
+      buf32[i] = 0xff000000 | lastFrameBuffer[i];
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
 }
 
 function setPower(on) {
@@ -600,6 +610,7 @@ function setPower(on) {
     lastFrameTs = 0;
     frameAccumulator = 0;
     audioRead = audioWrite = 0;
+    lastFrameBuffer = null;
     rafId = requestAnimationFrame(loop);
   } else {
     if (rafId) cancelAnimationFrame(rafId);
@@ -607,6 +618,7 @@ function setPower(on) {
     lastFrameTs = 0;
     frameAccumulator = 0;
     audioRead = audioWrite = 0;
+    lastFrameBuffer = null;
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, 256, 240);
   }
