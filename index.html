@@ -92,7 +92,7 @@
   --brand-color:#fff0f7;
 }
 
-*{box-sizing:border-box}
+*{box-sizing:border-box;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
 html,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
 body{
   display:grid;place-items:center;
@@ -147,7 +147,7 @@ body{
 .console.is-fullscreen:before,
 .console:fullscreen:before{border-radius:0;inset:0}
 .console.is-fullscreen .screen-bezel,
-.console:fullscreen .screen-bezel{height:50%}
+.console:fullscreen .screen-bezel{height:46%}
 
 /* Barra superiore unica: POWER + tutti i pulsanti di utility solo icona */
 .top{
@@ -226,7 +226,7 @@ body{
 
 /* Schermo */
 .screen-bezel{
-  height:47%;
+  height:43%;
   background:var(--bezel-bg);
   border-radius:14px 14px 30px 14px;
   padding:4.8% 6% 6%;
@@ -280,7 +280,7 @@ canvas{
 
 /* Brand */
 .brand{
-  height:7%;
+  height:5.5%;
   display:flex;align-items:center;justify-content:center;gap:8px;
   color:var(--brand-color);
   font-style:italic;font-weight:900;letter-spacing:3px;
@@ -292,17 +292,17 @@ canvas{
 
 /* Controlli */
 .controls{
-  height:24%;
+  height:28%;
   display:flex;align-items:center;justify-content:space-between;
-  padding:0 1%;
+  padding:0;gap:4px;
 }
-.dpad{width:42%;height:100%;display:grid;place-items:center}
+.dpad{width:50%;height:100%;display:grid;place-items:center;overflow:visible}
 .cross{
-  position:relative;width:clamp(88px,24vw,112px);height:clamp(88px,24vw,112px);
+  position:relative;width:clamp(140px,38vw,196px);height:clamp(140px,38vw,196px);
   filter:drop-shadow(0 4px 3px rgba(0,0,0,.65));
 }
 .cross button{
-  touch-action:none;-webkit-tap-highlight-color:transparent;
+  touch-action:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;
   position:absolute;border:0;padding:0;
   background:linear-gradient(135deg,#3a3f46,#181a1f 55%,#090a0c);
   box-shadow:inset 1px 1px 2px rgba(255,255,255,.18),inset -2px -2px 3px #000;
@@ -321,27 +321,27 @@ canvas{
 .cross .center{position:absolute;left:33.5%;top:33.5%;width:33%;height:33%;background:#181a1f;pointer-events:none}
 
 .actions{
-  width:46%;display:flex;justify-content:flex-end;align-items:center;gap:14px;
-  transform:rotate(-24deg);padding-right:2%;
+  width:49%;display:flex;justify-content:flex-end;align-items:center;gap:12px;
+  transform:rotate(-22deg);padding-right:1%;
 }
 .action-group{position:relative;display:flex;flex-direction:column;align-items:center}
-.action-group:first-child{margin-top:22px}
-.action-group:last-child{margin-bottom:22px}
+.action-group:first-child{margin-top:26px}
+.action-group:last-child{margin-bottom:26px}
 .action{
-  touch-action:none;-webkit-tap-highlight-color:transparent;
-  width:clamp(44px,12vw,58px);height:clamp(44px,12vw,58px);
+  touch-action:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;
+  width:clamp(68px,19vw,96px);height:clamp(68px,19vw,96px);
   border:1px solid rgba(0,0,0,.65);border-radius:50%;
   background:var(--btn-bg);
   box-shadow:inset 2px 2px 4px rgba(255,255,255,.24),inset -3px -4px 5px rgba(0,0,0,.6),0 4px 5px rgba(0,0,0,.7);
-  color:var(--btn-text);font-weight:900;font-size:17px;
+  color:var(--btn-text);font-weight:900;font-size:24px;
   cursor:pointer;transition:transform .06s;
 }
 .action.pressed,.action:active{transform:scale(.94);box-shadow:inset 0 3px 6px rgba(0,0,0,.8),0 1px 2px rgba(0,0,0,.6)}
-.action span{display:block;transform:rotate(24deg)}
+.action span{display:block;transform:rotate(22deg)}
 
 /* Select / Start */
 .bottom{
-  height:9%;
+  height:7.5%;
   display:flex;align-items:center;justify-content:center;gap:22px;
 }
 .pill-wrap{display:flex;flex-direction:column;align-items:center}
@@ -509,7 +509,7 @@ function initAudio() {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return;
     audioCtx = new AudioContext({ sampleRate: 44100 });
-    scriptNode = audioCtx.createScriptProcessor(1024, 0, 2);
+    scriptNode = audioCtx.createScriptProcessor(2048, 0, 2);
     scriptNode.onaudioprocess = (e) => {
       const outL = e.outputBuffer.getChannelData(0);
       const outR = e.outputBuffer.getChannelData(1);
@@ -559,16 +559,29 @@ let lastTime = 0;
 const FRAME_TIME = 1000 / 60.0988;
 let accumulator = 0;
 
+function bufferedSamples() {
+  return (audioWrite - audioRead + AUDIO_BUFFER_SIZE) % AUDIO_BUFFER_SIZE;
+}
+
 function loop(now) {
   if (!isOn) return;
   if (!lastTime) lastTime = now;
-  const delta = Math.min(now - lastTime, 100);
+  const delta = Math.min(now - lastTime, 50);
   lastTime = now;
   accumulator += delta;
-  while (accumulator >= FRAME_TIME) {
+
+  const pendingAudio = audioCtx ? bufferedSamples() : 0;
+  let steps = 0;
+  while (accumulator >= FRAME_TIME && steps < 2) {
+    if (pendingAudio > 5200 && steps > 0) {
+      accumulator = 0;
+      break;
+    }
     nes.frame();
     accumulator -= FRAME_TIME;
+    steps++;
   }
+  if (accumulator > FRAME_TIME * 2) accumulator = 0;
   rafId = requestAnimationFrame(loop);
 }
 
@@ -743,6 +756,15 @@ window.addEventListener("keyup", (e) => {
     nes.buttonUp(1, KEY_MAP[e.code]);
   }
 });
+
+document.addEventListener("contextmenu", (e) => e.preventDefault(), { passive: false });
+document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
+let lastTouchEnd = 0;
+document.addEventListener("touchend", (e) => {
+  const now = Date.now();
+  if (now - lastTouchEnd <= 300) e.preventDefault();
+  lastTouchEnd = now;
+}, { passive: false });
 </script>
 </body>
 </html>
